@@ -1,98 +1,45 @@
-# University Ranking Prediction
+# University metrics — overall-score reconstruction
 
-This project involves predicting university rankings based on various features using machine learning. The dataset includes multiple metrics related to academic reputation, employer reputation, and more. The primary objective is to build a predictive model that accurately forecasts university rankings.
+An educational Random Forest exercise with **one canonical task**: reconstruct observed `QS Overall Score` from four same-edition component metrics. It is neither future university-rank forecasting nor a model of changes in institutional quality. Component scores may directly contribute to the published overall score, so fit quality is not independent ranking validity.
 
-## Table of Contents
+## Input contract and provenance
 
-- [Project Overview](#project-overview)
-- [Data Description](#data-description)
-- [Model Development](#model-development)
-- [Hyperparameter Optimization](#hyperparameter-optimization)
-- [Results](#results)
-- [Installation and Setup](#installation-and-setup)
-- [Usage](#usage)
+No dataset is committed. The earlier exploratory script referenced a local file named `qs-world-rankings-2025.csv`; no verified snapshot, acquisition method/permission or dataset license accompanies it. Obtain permitted data yourself and record source/version, edition, permission and SHA-256 with every reported run. The code does not infer an edition from a filename or establish data ownership.
 
-## Project Overview
+Use a headered CSV with these finite numeric fields:
 
-This project aims to predict university rankings using a Random Forest Regressor. The dataset provides information about various universities, including their academic reputation, employer reputation, and other relevant metrics. The model has achieved an impressive accuracy of 87%.
+| Column | Role |
+| --- | --- |
+| `QS Overall Score` | Observed target, in input score points |
+| `Academic Reputation` | Same-edition component feature |
+| `Employer Reputation` | Same-edition component feature |
+| `Faculty Student Ratio` | Same-edition component feature |
+| `Citations per Faculty` | Same-edition component feature |
 
-## Data Description
+The older spelling `Faculty Student` is accepted as an alias **only when** `Faculty Student Ratio` is absent. Both together are ambiguous and rejected. Other missing required columns produce named errors. Blank component features are allowed and median-imputed inside training folds; nonnumeric/infinite features fail. An all-empty training feature uses the explicit zero fallback, not an observed score.
 
-The dataset consists of the following columns:
-- `2025 Rank`: Ranking for the year 2025 (object)
-- `2024 Rank`: Ranking for the year 2024 (object)
-- `Institution Name`: Name of the institution (object)
-- `Location`: Location of the institution (object)
-- `Location Full`: Detailed location (object)
-- `Size`: Size of the institution (object)
-- `Academic Reputation`: Academic reputation score (float64)
-- `Employer Reputation`: Employer reputation score (float64)
-- `Faculty Student Ratio`: Ratio of faculty to students (float64)
-- `Citations per Faculty`: Citations per faculty member (float64)
-- `International Faculty`: Percentage of international faculty (float64)
-- `International Students`: Percentage of international students (float64)
-- `International Research Network`: Research network score (float64)
-- `Employment Outcomes`: Employment outcomes score (float64)
-- `Sustainability`: Sustainability score (float64)
-- `QS Overall Score`: Overall QS score (object)
+Missing, nonnumeric or banded overall-score labels are **excluded with a reported count**, never mean/median-imputed or converted from a range to an invented point. Infinite labels fail. At least 10 observed numeric targets are required. Neither `2024 Rank` nor `2025 Rank`, institution names, locations or size are model inputs. Rank strings/ranges are ignored, not silently treated as point ranks. Keep one edition and one row per institution; confirm this externally because the supplied data's provenance is unavailable.
 
-## Model Development
+## Run (Python 3.11)
 
-### Data Preprocessing
+From this repository root in an isolated virtual environment:
 
-- Handling missing values
-- Converting categorical columns to numerical values
-- Scaling and normalizing data
+```powershell
+python -m pip install -r Requirements.txt -r requirements-dev.txt
+python main.py --help
+python main.py --data path/to/university_rankings.csv
+python -m pytest -q
+python -m ruff check main.py "Python Code .py" tests
+```
 
-### Model Training
+`Requirements.txt` retains its original capital R; commands and CI use that exact filename on case-sensitive systems too. `main.py` is the canonical implementation; the historical `Python Code .py` filename delegates to the exact same CLI (including `--help`) and contains no independent target or undefined `rf` search.
 
-- Model: Random Forest Regressor
-- Performance Metric: R² Score, Mean Squared Error
+## Evaluation and result provenance
 
-### Hyperparameter Optimization
+A fixed seed-42 80/20 random holdout evaluates same-edition reconstruction, **not temporal forecasting**. A small three-fold training-only GridSearchCV selects among two forest depths (100 trees, one worker). Median feature imputation is inside the CV pipeline. The untouched held-out observed labels are evaluated once and compared to a training-mean baseline.
 
-Performed using Grid Search to find the best parameters:
-- `bootstrap`: True
-- `max_depth`: 43
-- `min_samples_leaf`: 1
-- `min_samples_split`: 4
-- `n_estimators`: 360
+CLI JSON names the task, selected parameters, training CV R², excluded-target count, MAE/RMSE in input score points, R² as a fraction and holdout size. R² is not percentage-correct accuracy. Single-split results require uncertainty/sensitivity analysis and independent data before generalization claims.
 
-The best model achieved an R² Score of 87% and a Mean Squared Error of 16.83.
+**No original-data training was rerun.** The unsupported 87% accuracy/R², MSE 16.83 and old best-parameter claims have been withdrawn rather than replaced with invented results. Tests train only on deterministic synthetic data; they establish pipeline behavior, not university prediction quality. No stored model pickle is loaded or distributed. CI runs the same module used by both entry points.
 
-## Results
-
-- **Mean Squared Error (MSE)**: 16.83
-- **R² Score**: 87%
-
-The model performs well with an accuracy of 87%, indicating its effectiveness in predicting university rankings.
-
-## Installation and Setup
-
-To run this project locally, follow these steps:
-
-1. **Clone the repository:**
-
-    ```bash
-    git clone https://github.com/your-username/university-ranking-prediction.git
-    cd university-ranking-prediction
-    ```
-
-2. **Install dependencies:**
-
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-3. **Run the project:**
-
-    ```bash
-    python main.py
-    ```
-
-## Usage
-
-1. **Data Loading**: Load your dataset into the script by updating the `data_path` variable in `main.py`.
-2. **Model Training**: Run `main.py` to train the model and evaluate its performance.
-3. **Prediction**: Use the trained model to make predictions on new data.
-
+No repository license file was supplied; verify code and data permissions separately before reuse.

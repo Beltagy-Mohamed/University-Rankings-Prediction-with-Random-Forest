@@ -1,88 +1,140 @@
-import pandas as pd
-from sklearn.model_selection import train_test_split, GridSearchCV
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_squared_error, r2_score
-from sklearn.preprocessing import LabelEncoder
+"""Same-edition overall-score reconstruction, not future university-rank forecasting."""
+
+import argparse
+import json
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import GridSearchCV, KFold, train_test_split
+from sklearn.pipeline import Pipeline
 
-# Load data
-def load_data(filepath):
-    return pd.read_csv(filepath)
+FEATURES = (
+    "Academic Reputation",
+    "Employer Reputation",
+    "Faculty Student Ratio",
+    "Citations per Faculty",
+)
+TARGET = "QS Overall Score"
 
-# Data preprocessing
-def preprocess_data(data):
-    # Drop rows with missing target values
-    data = data.dropna(subset=['2024 Rank'])
 
-    # Convert target to numeric, handling errors
-    data['2024 Rank'] = pd.to_numeric(data['2024 Rank'], errors='coerce')
+def split_features_target(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Select same-edition components and observed numeric overall-score labels.
 
-    # Fill remaining missing values
-    data.fillna(data.mean(numeric_only=True), inplace=True)
+    Unknown/banded labels are excluded, never imputed; malformed features and
+    ambiguous aliases raise ValueError. Names and rank-year columns never enter X.
+    """
+    if "Faculty Student" in frame and "Faculty Student Ratio" in frame:
+        raise ValueError("Ambiguous Faculty Student / Faculty Student Ratio columns")
+    renamed = frame.rename(columns={"Faculty Student": "Faculty Student Ratio"})
+    missing = sorted(set([*FEATURES, TARGET]) - set(renamed.columns))
+    if missing:
+        raise ValueError(f"Missing university columns: {', '.join(missing)}")
+    target = pd.to_numeric(renamed[TARGET], errors="coerce")
+    if np.isinf(target.to_numpy(dtype=float)).any():
+        raise ValueError("QS Overall Score labels must be finite")
+    observed = target.notna()
+    try:
+        features = renamed.loc[observed, list(FEATURES)].apply(
+            pd.to_numeric, errors="raise"
+        )
+    except (ValueError, TypeError) as error:
+        raise ValueError(
+            "University component features must be numeric or blank"
+        ) from error
+    if np.isinf(features.to_numpy(dtype=float)).any():
+        raise ValueError("University component features must be finite or blank")
+    return features.copy(), target.loc[observed].copy()
 
-    # Convert categorical columns to numeric using Label Encoding
-    label_encoders = {}
-    categorical_columns = ['Institution Name', 'Location', 'Size']
 
-    for col in categorical_columns:
-        le = LabelEncoder()
-        data[col] = le.fit_transform(data[col].astype(str))
-        label_encoders[col] = le
+def train_model(features: pd.DataFrame, target: pd.Series) -> GridSearchCV:
+    """Select a bounded forest depth using training-fold-only median imputation."""
+    pipeline = Pipeline(
+        [
+            ("impute", SimpleImputer(strategy="median", keep_empty_features=True)),
+            (
+                "forest",
+                RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=1),
+            ),
+        ]
+    )
+    search = GridSearchCV(
+        pipeline,
+        {"forest__max_depth": [None, 10]},
+        scoring="r2",
+        cv=KFold(3, shuffle=True, random_state=42),
+        n_jobs=1,
+        error_score="raise",
+    )
+    search.fit(features, target)
+    return search
 
-    return data, label_encoders
 
-# Feature and target separation
-def split_features_target(data):
-    X = data.drop(columns=['2024 Rank'])
-    y = data['2024 Rank']
-    return X, y
-
-# Model training and hyperparameter optimization
-def train_model(X_train, y_train):
-    rf = RandomForestRegressor(random_state=42)
-
-    param_grid = {
-        'n_estimators': [100, 200, 300, 400, 500],
-        'max_depth': [None, 10, 20, 30, 40, 50],
-        'min_samples_split': [2, 5, 10],
-        'min_samples_leaf': [1, 2, 4],
-        'bootstrap': [True, False],
-        'max_features': ['auto', 'sqrt', 'log2', None]
+def regression_metrics(
+    observed: pd.Series, predicted: np.ndarray
+) -> dict[str, float | int]:
+    """Report input-score-point MAE/RMSE and dimensionless R², never accuracy."""
+    return {
+        "mae": float(mean_absolute_error(observed, predicted)),
+        "rmse": float(np.sqrt(mean_squared_error(observed, predicted))),
+        "r2": float(r2_score(observed, predicted)),
+        "test_rows": len(observed),
     }
 
-    grid_search = GridSearchCV(estimator=rf, param_grid=param_grid, cv=5, n_jobs=-1, verbose=2, scoring='r2')
-    grid_search.fit(X_train, y_train)
 
-    return grid_search.best_estimator_, grid_search.best_params_, grid_search.best_score_
+def evaluate(frame: pd.DataFrame) -> dict[str, object]:
+    """Evaluate one selected forest and training-mean baseline on observed labels."""
+    features, target = split_features_target(frame)
+    if len(target) < 10:
+        raise ValueError("Need at least 10 observed numeric QS Overall Score labels")
+    X_train, X_test, y_train, y_test = train_test_split(
+        features, target, test_size=0.2, random_state=42
+    )
+    search = train_model(X_train, y_train)
+    model = search.best_estimator_
+    predictions = model.predict(X_test)
+    baseline = np.full(len(y_test), y_train.mean())
+    return {
+        "task": "same_edition_overall_score_reconstruction",
+        "model": model,
+        "search": search,
+        "X_train": X_train,
+        "X_test": X_test,
+        "y_train": y_train,
+        "y_test": y_test,
+        "excluded_targets": len(frame) - len(target),
+        "metrics": {
+            "forest": regression_metrics(y_test, predictions),
+            "training_mean_baseline": regression_metrics(y_test, baseline),
+        },
+    }
 
-# Main function
-def main():
-    # File path to the dataset
-    filepath = 'data/university_rankings.csv'
 
-    # Load and preprocess data
-    data = load_data(filepath)
-    processed_data, label_encoders = preprocess_data(data)
+def main() -> None:
+    """Read a permitted local CSV and emit traceable task/CV/holdout metadata."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data",
+        required=True,
+        type=Path,
+        help="Local one-edition CSV; see README schema",
+    )
+    args = parser.parse_args()
+    try:
+        result = evaluate(pd.read_csv(args.data))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    search = result["search"]
+    summary = {key: result[key] for key in ("task", "excluded_targets", "metrics")}
+    summary.update(
+        selected_parameters=search.best_params_,
+        training_cv_r2=float(search.best_score_),
+    )
+    print(json.dumps(summary, indent=2, allow_nan=False))
 
-    # Feature and target split
-    X, y = split_features_target(processed_data)
-
-    # Split data into training and testing sets
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-    # Train model and perform hyperparameter optimization
-    best_model, best_params, best_score = train_model(X_train, y_train)
-
-    # Predict and evaluate the model
-    y_pred = best_model.predict(X_test)
-    mse = mean_squared_error(y_test, y_pred)
-    r2 = r2_score(y_test, y_pred)
-
-    # Print results
-    print("Best Parameters:", best_params)
-    print("Best Score (R^2):", best_score)
-    print(f'Random Forest Mean Squared Error: {mse}')
-    print(f'Random Forest R^2 Score: {r2}')
 
 if __name__ == "__main__":
     main()
